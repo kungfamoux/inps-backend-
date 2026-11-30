@@ -348,8 +348,14 @@ const hardDelete = async (id) => {
 };
 
 const create = async (data) => {
+	// Default accountPhone if not provided
+	const dbData = {
+		...data,
+		accountPhone: data.accountPhone || "0000000000",
+	};
+
 	return await prisma.parent.create({
-		data,
+		data: dbData,
 		select: {
 			id: true,
 			accountEmail: true,

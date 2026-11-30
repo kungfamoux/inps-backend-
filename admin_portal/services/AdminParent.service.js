@@ -30,15 +30,10 @@ class AdminParentService {
 	async createParent(parentData) {
 		logger.info(`Creating parent with email: ${parentData.accountEmail}`);
 
-		// Validate guardian structure
-		if (!parentData.primaryGuardian) {
-			throw new Error("Primary guardian information is required");
-		}
-
 		// Stringify guardian JSON fields for database storage
 		const dbData = {
 			...parentData,
-			primaryGuardian: JSON.stringify(parentData.primaryGuardian),
+			primaryGuardian: parentData.primaryGuardian ? JSON.stringify(parentData.primaryGuardian) : null,
 			secondaryGuardian: parentData.secondaryGuardian ? JSON.stringify(parentData.secondaryGuardian) : null,
 		};
 

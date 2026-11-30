@@ -173,14 +173,35 @@ const transferStudent = async (enrollmentId, newClassId, db = prisma) => {
 
 		if (!newClass) throw new Error("Class not found");
 
-		// CROSS-TERM TRANSFER BLOCKING
-		// Classes don't have direct term/session associations in the schema
-		// Transfers are only allowed within the same academic year and term
-		// This is enforced at the frontend level by only showing classes for the current term
-		// If we need backend validation, we would need to fetch the current term from context
-		// For now, we rely on the frontend to only allow same-term transfers
-		logger.info(`Transfer requested: enrollment ${enrollmentId} from class ${enrollment.classId} to class ${newClassId}`);
-		logger.info(`Current enrollment: academicYear=${enrollment.academicYear}, term=${enrollment.term}`);
+		// FIX: CROSS-TERM TRANSFER BLOCKING
+		// Fetch current term from SchoolConfig to validate same-term transfer
+		const schoolConfig = await tx.schoolConfig.findUnique({
+			where: { id: "singleton" }
+		});
+
+		if (schoolConfig) {
+			const currentTerm = await tx.academicTerm.findUnique({
+				where: { id: schoolConfig.currentTermId },
+				include: { session: true }
+			});
+
+			if (currentTerm) {
+				// FIX: Verify student's enrollment is in current term/session
+				if (enrollment.academicYear !== currentTerm.session.session ||
+					enrollment.term !== currentTerm.term) {
+					throw new Error("Cannot transfer a student from a previous term");
+				}
+
+				// FIX: Only check that target Class is ACTIVE (not that it has enrollments)
+				const targetClass = await tx.class.findUnique({
+					where: { id: newClassId }
+				});
+
+				if (!targetClass || targetClass.status !== "ACTIVE") {
+					throw new Error("Target class is not active");
+				}
+			}
+		}
 
 		// Update old class enrollment count
 		await tx.class.update({
@@ -207,94 +228,27 @@ const transferStudent = async (enrollmentId, newClassId, db = prisma) => {
 };
 
 const bulkTransferStudents = async (transfers, db = prisma) => {
-	return db.$transaction(async (tx) => {
-		const results = [];
-		
-		for (const transfer of transfers) {
-			try {
-				const enrollment = await tx.enrollment.findUnique({
-					where: { id: transfer.enrollmentId },
-					select: { id: true, classId: true, status: true },
-				});
+	const results = [];
 
-				if (!enrollment) {
-					results.push({
-						enrollmentId: transfer.enrollmentId,
-						success: false,
-						error: "Enrollment not found",
-					});
-					continue;
-				}
-
-				if (enrollment.status !== "ACTIVE") {
-					results.push({
-						enrollmentId: transfer.enrollmentId,
-						success: false,
-						error: "Only active students can be transferred",
-					});
-					continue;
-				}
-
-				if (enrollment.classId === transfer.newClassId) {
-					results.push({
-						enrollmentId: transfer.enrollmentId,
-						success: false,
-						error: "Student already in this class",
-					});
-					continue;
-				}
-
-				const newClass = await tx.class.findUnique({
-					where: { id: transfer.newClassId },
-					select: { id: true },
-				});
-
-				if (!newClass) {
-					results.push({
-						enrollmentId: transfer.enrollmentId,
-						success: false,
-						error: "Class not found",
-					});
-					continue;
-				}
-
-				// Update old class enrollment count
-				await tx.class.update({
-					where: { id: enrollment.classId },
-					data: { currentEnrollment: { decrement: 1 } },
-				});
-
-				// Update new class enrollment count
-				await tx.class.update({
-					where: { id: transfer.newClassId },
-					data: { currentEnrollment: { increment: 1 } },
-				});
-
-				await tx.enrollment.update({
-					where: { id: transfer.enrollmentId },
-					data: {
-						previousClassId: enrollment.classId,
-						classId: transfer.newClassId,
-						transferredAt: new Date(),
-						transferCount: { increment: 1 },
-					},
-				});
-
-				results.push({
-					enrollmentId: transfer.enrollmentId,
-					success: true,
-				});
-			} catch (error) {
-				results.push({
-					enrollmentId: transfer.enrollmentId,
-					success: false,
-					error: error.message,
-				});
-			}
+	for (const transfer of transfers) {
+		// Wrap each transfer in its own transaction for partial success
+		try {
+			const result = await transferStudent(transfer.enrollmentId, transfer.newClassId, db);
+			results.push({
+				enrollmentId: transfer.enrollmentId,
+				success: true,
+				data: result
+			});
+		} catch (error) {
+			results.push({
+				enrollmentId: transfer.enrollmentId,
+				success: false,
+				error: error.message
+			});
 		}
+	}
 
-		return results;
-	});
+	return results;
 };
 
 const deleteEnrollment = (id, db = prisma) =>
@@ -477,10 +431,29 @@ const promoteStudentsToNextSession = async (sessionId, staffId) => {
 				continue;
 			}
 
-			// Normal promotion - find next class
-			const nextClass = await tx.class.findFirst({
-				where: { level: nextLevel, status: "ACTIVE" },
+			// FIX: Section mapping with two-query fallback
+			const currentClassName = currentEnrollment.class.name; // e.g., "Primary 1 Blue"
+			const sectionName = currentClassName.split(' ').pop(); // Extract "Blue"
+
+			// Try to find matching section in next level first
+			let nextClass = await tx.class.findFirst({
+				where: {
+					level: nextLevel,
+					status: "ACTIVE",
+					name: { contains: sectionName, mode: "insensitive" }
+				}
 			});
+
+			// FALLBACK: If no matching section, use least enrolled class at target level
+			if (!nextClass) {
+				nextClass = await tx.class.findFirst({
+					where: {
+						level: nextLevel,
+						status: "ACTIVE"
+					},
+					orderBy: { currentEnrollment: 'asc' }
+				});
+			}
 
 			if (!nextClass) {
 				await tx.promotionLog.create({
@@ -507,11 +480,7 @@ const promoteStudentsToNextSession = async (sessionId, staffId) => {
 				},
 			});
 
-			// Update class enrollment count
-			await tx.class.update({
-				where: { id: nextClass.id },
-				data: { currentEnrollment: { increment: 1 } },
-			});
+			// FIX: Removed class enrollment count increment - will be recalculated
 
 			await tx.promotionLog.create({
 				data: {
@@ -535,6 +504,380 @@ const promoteStudentsToNextSession = async (sessionId, staffId) => {
 	});
 };
 
+// START NEXT TERM
+const startNextTerm = async (sessionId, targetTerm, staffId) => {
+	return prisma.$transaction(async (tx) => {
+		const session = await tx.academicSession.findUnique({
+			where: { id: sessionId },
+			include: { terms: true }
+		});
+
+		if (!session) throw new Error("Session not found");
+
+		// Find the current term
+		const currentTerm = session.terms.find(t => t.status === "CURRENT");
+		if (!currentTerm) throw new Error("No current term found");
+
+		// Validate target term exists in session
+		const targetTermRecord = session.terms.find(t => t.term === targetTerm);
+		if (!targetTermRecord) throw new Error("Target term not found in session");
+
+		// FIX: Prevent same-term wipe
+		if (currentTerm.term === targetTerm) {
+			throw new Error("Target term is already the current term");
+		}
+
+		// Get all ACTIVE enrollments for current term
+		const activeEnrollments = await tx.enrollment.findMany({
+			where: {
+				academicYear: session.session,
+				term: currentTerm.term,
+				status: "ACTIVE"
+			},
+			include: { class: true }
+		});
+
+		let clonedCount = 0;
+		for (const enrollment of activeEnrollments) {
+			// Mark current term enrollment as COMPLETED to prevent double-counting
+			await tx.enrollment.update({
+				where: { id: enrollment.id },
+				data: { status: "COMPLETED" }
+			});
+
+			// Check if enrollment already exists for target term (FIX: use findFirst, not findUnique)
+			const existing = await tx.enrollment.findFirst({
+				where: {
+					studentId: enrollment.studentId,
+					academicYear: session.session,
+					term: targetTerm
+				}
+			});
+
+			if (existing) {
+				// Activate existing PENDING enrollment
+				if (existing.status === "PENDING") {
+					await tx.enrollment.update({
+						where: { id: existing.id },
+						data: { status: "ACTIVE" }
+					});
+					clonedCount++;
+				}
+				continue;
+			}
+
+			// Clone enrollment for new term - ACTIVATE IMMEDIATELY
+			await tx.enrollment.create({
+				data: {
+					studentId: enrollment.studentId,
+					classId: enrollment.classId,
+					academicYear: session.session,
+					term: targetTerm,
+					status: "ACTIVE"
+				}
+			});
+			clonedCount++;
+		}
+
+		// Update term statuses
+		await tx.academicTerm.update({
+			where: { id: currentTerm.id },
+			data: { status: "COMPLETED" }
+		});
+
+		await tx.academicTerm.update({
+			where: { id: targetTermRecord.id },
+			data: { status: "CURRENT" }
+		});
+
+		// Update SchoolConfig currentTermId
+		await tx.schoolConfig.update({
+			where: { id: "singleton" },
+			data: { currentTermId: targetTermRecord.id }
+		});
+
+		return {
+			sessionId,
+			fromTerm: currentTerm.term,
+			toTerm: targetTerm,
+			clonedCount
+		};
+	}, { timeout: 30000 }); // FIX: Increase timeout for large schools
+};
+
+// RECALCULATE CLASS ENROLLMENTS
+const recalculateClassEnrollments = async (sessionId) => {
+	const session = await prisma.academicSession.findUnique({
+		where: { id: sessionId }
+	});
+
+	if (!session) throw new Error("Session not found");
+
+	// Get current term from SchoolConfig
+	const schoolConfig = await prisma.schoolConfig.findUnique({
+		where: { id: "singleton" }
+	});
+
+	if (!schoolConfig) throw new Error("School config not found");
+
+	const currentTerm = await prisma.academicTerm.findUnique({
+		where: { id: schoolConfig.currentTermId }
+	});
+
+	if (!currentTerm) throw new Error("Current term not found");
+
+	const classes = await prisma.class.findMany({
+		where: { status: "ACTIVE" }
+	});
+
+	for (const cls of classes) {
+		// FIX: Filter by BOTH academicYear AND term to prevent double-counting
+		const activeCount = await prisma.enrollment.count({
+			where: {
+				classId: cls.id,
+				academicYear: session.session,
+				term: currentTerm.term,
+				status: "ACTIVE"
+			}
+		});
+
+		await prisma.class.update({
+			where: { id: cls.id },
+			data: { currentEnrollment: activeCount }
+		});
+	}
+
+	return { sessionId, classesUpdated: classes.length };
+};
+
+// PROMOTION PREVIEW
+const getPromotionPreview = async (sessionId, classId = null) => {
+	const session = await prisma.academicSession.findUnique({
+		where: { id: sessionId },
+		include: { terms: true }
+	});
+
+	if (!session) throw new Error("Session not found");
+
+	// Get students - filter by class if specified
+	// FIX: Use academicYear from session, not sessionId (schema uses academicYear)
+	const students = await prisma.student.findMany({
+		where: {
+			status: "ACTIVE",
+			deletedAt: null,
+			enrollments: classId ? {
+				some: {
+					classId,
+					academicYear: session.session
+				}
+			} : undefined
+		},
+		include: {
+			enrollments: {
+				where: {
+					academicYear: session.session
+				},
+				include: { class: true },
+				orderBy: { createdAt: 'desc' } // FIX: Sort by latest enrollment
+			}
+		}
+	});
+
+	const preview = students.map(student => {
+		const currentEnrollment = student.enrollments[0];
+		const currentLevel = currentEnrollment?.class?.level;
+		const nextLevel = getNextLevel(currentLevel);
+
+		let defaultAction = "PROMOTE";
+		let reason = "";
+
+		if (!currentLevel) {
+			defaultAction = "NEEDS_DECISION";
+			reason = "No current level found";
+		} else if (currentLevel === "PRIMARY_5") {
+			defaultAction = "NEEDS_DECISION";
+			reason = "Primary 5 requires manual decision (P6 or Secondary)";
+		} else if (nextLevel === "GRADUATED") {
+			defaultAction = "GRADUATE";
+			reason = "Completing Primary 6";
+		} else if (!nextLevel) {
+			defaultAction = "NEEDS_DECISION";
+			reason = "No next level defined";
+		}
+
+		return {
+			studentId: student.id,
+			admissionNumber: student.admissionNumber,
+			firstName: student.firstName,
+			lastName: student.lastName,
+			currentLevel,
+			currentClass: currentEnrollment?.class?.name,
+			currentClassId: currentEnrollment?.classId,
+			nextLevel,
+			defaultAction,
+			reason
+		};
+	});
+
+	return preview;
+};
+
+// EXECUTE PROMOTION
+const executePromotion = async (sessionId, staffId, actions) => {
+	return prisma.$transaction(async (tx) => {
+		const session = await tx.academicSession.findUnique({
+			where: { id: sessionId },
+			include: { terms: true }
+		});
+
+		if (!session) throw new Error("Session not found");
+
+		// Calculate next session year
+		const [startYear] = session.session.split('/');
+		const nextSessionYear = `${parseInt(startYear) + 1}/${parseInt(startYear) + 2}`;
+
+		// Create next session if needed
+		let nextSession = await tx.academicSession.findUnique({
+			where: { session: nextSessionYear }
+		});
+
+		if (!nextSession) {
+			nextSession = await tx.academicSession.create({
+				data: {
+					session: nextSessionYear,
+					status: "UPCOMING"
+				}
+			});
+		}
+
+		// Create promotion run
+		const promotionRun = await tx.promotionRun.create({
+			data: {
+				sessionId,
+				staffId,
+				status: "COMPLETED",
+				completedAt: new Date()
+			}
+		});
+
+		let promotedCount = 0;
+		let graduatedCount = 0;
+		let repeatedCount = 0;
+		let leftSchoolCount = 0;
+		let needsDecisionCount = 0;
+
+		for (const action of actions) {
+			const student = await tx.student.findUnique({
+				where: { id: action.studentId },
+				include: {
+					enrollments: {
+						where: {
+							academicYear: session.session
+						},
+						include: { class: true },
+						orderBy: { createdAt: 'desc' }
+					}
+				}
+			});
+
+			if (!student) continue;
+
+			const currentEnrollment = student.enrollments?.[0];
+			const currentLevel = currentEnrollment?.class?.level;
+
+			if (action.action === "GRADUATE") {
+				await tx.student.update({
+					where: { id: student.id },
+					data: { status: "GRADUATED" }
+				});
+				graduatedCount++;
+			} else if (action.action === "REPEAT") {
+				// FIX: For REPEAT, use current classId (stay in same class)
+				const repeatClassId = currentEnrollment?.classId;
+
+				if (repeatClassId) {
+					await tx.enrollment.create({
+						data: {
+							studentId: student.id,
+							classId: repeatClassId,
+							academicYear: nextSessionYear,
+							term: "FIRST_TERM",
+							status: "PENDING"
+						}
+					});
+					repeatedCount++;
+				}
+			} else if (action.action === "LEFT_SCHOOL") {
+				await tx.student.update({
+					where: { id: student.id },
+					data: { status: "WITHDRAWN" }
+				});
+				leftSchoolCount++;
+			} else if (action.action === "PROMOTE") {
+				const nextLevel = getNextLevel(currentLevel);
+
+				// FIX: Use section mapping logic from Phase 2
+				const currentClassName = currentEnrollment?.class?.name;
+				const sectionName = currentClassName?.split(' ').pop();
+
+				let nextClass = await tx.class.findFirst({
+					where: {
+						level: nextLevel,
+						status: "ACTIVE",
+						name: { contains: sectionName, mode: "insensitive" }
+					}
+				});
+
+				if (!nextClass) {
+					nextClass = await tx.class.findFirst({
+						where: {
+							level: nextLevel,
+							status: "ACTIVE"
+						},
+						orderBy: { currentEnrollment: 'asc' }
+					});
+				}
+
+				if (nextClass) {
+					await tx.enrollment.create({
+						data: {
+							studentId: student.id,
+							classId: nextClass.id,
+							academicYear: nextSessionYear,
+							term: "FIRST_TERM",
+							status: "PENDING"
+						}
+					});
+					promotedCount++;
+				}
+			} else {
+				needsDecisionCount++;
+			}
+
+			// Log action
+			await tx.promotionLog.create({
+				data: {
+					promotionRunId: promotionRun.id,
+					studentId: student.id,
+					fromLevel: currentLevel,
+					toLevel: action.targetLevel || (action.action === "REPEAT" ? currentLevel : getNextLevel(currentLevel)),
+					promoted: action.action === "PROMOTE" || action.action === "GRADUATE",
+					reason: action.reason || ""
+				}
+			});
+		}
+
+		return {
+			promoted: promotedCount,
+			graduated: graduatedCount,
+			repeated: repeatedCount,
+			leftSchool: leftSchoolCount,
+			needsDecision: needsDecisionCount,
+			total: actions.length
+		};
+	}, { timeout: 30000 }); // FIX: Increase timeout for large schools
+};
+
 module.exports = {
 	enrollStudent,
 	enrollStudentWithCount,
@@ -556,4 +899,8 @@ module.exports = {
 	findResultsByStudentIdsAndSession,
 	findPromotionRunBySession,
 	promoteStudentsToNextSession,
+	startNextTerm,
+	recalculateClassEnrollments,
+	getPromotionPreview,
+	executePromotion,
 };

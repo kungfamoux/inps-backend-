@@ -161,6 +161,80 @@ const runPromotion = async (req, res, next) => {
 	}
 };
 
+const startNextTerm = async (req, res, next) => {
+	try {
+		const { sessionId } = req.params;
+		const { targetTerm } = req.body;
+
+		if (!targetTerm) {
+			return res.status(400).json({
+				success: false,
+				message: "targetTerm is required"
+			});
+		}
+
+		const data = await AdminEnrollmentService.startNextTerm(sessionId, targetTerm);
+		return res.status(200).json({
+			success: true,
+			message: "Next term started successfully",
+			data
+		});
+	} catch (error) {
+		return next(error);
+	}
+};
+
+const getPromotionPreview = async (req, res, next) => {
+	try {
+		const { sessionId } = req.params;
+		const { classId } = req.query;
+
+		const data = await AdminEnrollmentService.getPromotionPreview(sessionId, classId);
+		return res.status(200).json({ success: true, data });
+	} catch (error) {
+		return next(error);
+	}
+};
+
+const executePromotion = async (req, res, next) => {
+	try {
+		const { sessionId } = req.params;
+		const { actions } = req.body;
+		const staffId = req.staff.id;
+
+		if (!actions || !Array.isArray(actions)) {
+			return res.status(400).json({
+				success: false,
+				message: "actions array is required"
+			});
+		}
+
+		const data = await AdminEnrollmentService.executePromotion(sessionId, staffId, actions);
+		return res.status(200).json({
+			success: true,
+			message: "Promotion executed successfully",
+			data
+		});
+	} catch (error) {
+		return next(error);
+	}
+};
+
+const recalculateClassEnrollments = async (req, res, next) => {
+	try {
+		const { sessionId } = req.params;
+
+		const data = await AdminEnrollmentService.recalculateClassEnrollments(sessionId);
+		return res.status(200).json({
+			success: true,
+			message: "Class enrollments recalculated successfully",
+			data
+		});
+	} catch (error) {
+		return next(error);
+	}
+};
+
 module.exports = {
 	enrollStudent,
 	getActiveEnrollment,
@@ -170,4 +244,8 @@ module.exports = {
 	assignFromPool,
 	verifyResultsForPromotion,
 	runPromotion,
+	startNextTerm,
+	getPromotionPreview,
+	executePromotion,
+	recalculateClassEnrollments,
 };

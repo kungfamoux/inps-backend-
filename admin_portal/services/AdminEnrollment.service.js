@@ -5,6 +5,7 @@ const {
 	sanitizeStudent,
 } = require("../../utils/sanitizers");
 const logger = require("../../utils/logger");
+const prisma = require("../../lib/prisma");
 
 const {
 	ENROLLMENT_STATUS_VALUES: ENROLLMENT_STATUSES,
@@ -28,6 +29,13 @@ const throwSafeError = (err, context) => {
 		"Promotion configuration error",
 		"Student not found",
 		"No active class found for next level",
+		"No current term found",
+		"Target term not found in session",
+		"Target term is already the current term",
+		"School config not found",
+		"Current term not found",
+		"Cannot transfer a student from a previous term",
+		"Target class is not active",
 	]);
 
 	if (safeMessages.has(err.message)) throw new Error(err.message);
@@ -171,6 +179,12 @@ class AdminEnrollmentService {
 				{ classId, status: "ACTIVE" },
 			);
 
+			// FIX: Increment target class enrollment count
+			await prisma.class.update({
+				where: { id: classId },
+				data: { currentEnrollment: { increment: 1 } }
+			});
+
 			logger.info(`Student assigned to class: ${classId}`);
 			return sanitizeEnrollment(updated);
 		} catch (err) {
@@ -241,6 +255,52 @@ class AdminEnrollmentService {
 			};
 		} catch (err) {
 			throwSafeError(err, "Run promotion");
+		}
+	}
+
+	// START NEXT TERM
+	async startNextTerm(sessionId, targetTerm) {
+		try {
+			logger.info(`Starting next term: sessionId=${sessionId}, targetTerm=${targetTerm}`);
+			const result = await EnrollmentRepository.startNextTerm(sessionId, targetTerm);
+			logger.info(`Next term started: ${result.clonedCount} enrollments cloned`);
+			return result;
+		} catch (err) {
+			throwSafeError(err, "Start next term");
+		}
+	}
+
+	// PROMOTION PREVIEW
+	async getPromotionPreview(sessionId, classId) {
+		try {
+			const result = await EnrollmentRepository.getPromotionPreview(sessionId, classId);
+			return result;
+		} catch (err) {
+			throwSafeError(err, "Get promotion preview");
+		}
+	}
+
+	// EXECUTE PROMOTION
+	async executePromotion(sessionId, staffId, actions) {
+		try {
+			logger.info(`Executing promotion: sessionId=${sessionId}, actions=${actions.length}`);
+			const result = await EnrollmentRepository.executePromotion(sessionId, staffId, actions);
+			logger.info(`Promotion complete: ${result.promoted} promoted, ${result.graduated} graduated, ${result.repeated} repeated`);
+			return result;
+		} catch (err) {
+			throwSafeError(err, "Execute promotion");
+		}
+	}
+
+	// RECALCULATE CLASS ENROLLMENTS
+	async recalculateClassEnrollments(sessionId) {
+		try {
+			logger.info(`Recalculating class enrollments: sessionId=${sessionId}`);
+			const result = await EnrollmentRepository.recalculateClassEnrollments(sessionId);
+			logger.info(`Class enrollments recalculated: ${result.classesUpdated} classes updated`);
+			return result;
+		} catch (err) {
+			throwSafeError(err, "Recalculate class enrollments");
 		}
 	}
 }

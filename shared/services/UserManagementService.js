@@ -401,7 +401,7 @@ class UserManagementService {
 		// Step 1: Create or link Firebase user
 		if (!skipFirebaseCreation) {
 			try {
-				firebaseUser = await AuthRepository.createFirebaseUser(accountEmail, accountPhone);
+				firebaseUser = await AuthRepository.createFirebaseUser(accountEmail, accountPhone || "0000000000"); // Default phone if not provided
 				logger.info(`[UserManagement] Firebase user created for parent ${accountEmail} — uid: ${firebaseUser.uid}`);
 			} catch (error) {
 				if (error.code === "auth/email-already-exists") {
@@ -423,7 +423,7 @@ class UserManagementService {
 
 					// Link to existing Firebase account (might be a staff account)
 					logger.info(`[UserManagement] Linking parent to existing Firebase account for ${accountEmail}`);
-					await AuthRepository.resetPasswordToPhone(existingUser.uid, accountPhone);
+					await AuthRepository.resetPasswordToPhone(existingUser.uid, accountPhone || "0000000000");
 					firebaseUser = existingUser;
 					isLinkedExistingAccount = true;
 				} else {

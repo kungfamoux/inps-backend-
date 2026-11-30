@@ -65,12 +65,13 @@ class AdminStudentService {
 			classId,
 		} = data;
 
-		if (!firstName || !lastName || !gender || !dateOfBirth || !admissionDate) {
+		if (!firstName || !lastName || !gender || !dateOfBirth) {
 			throw new Error("Fill all required fields");
 		}
 
 		if (!accountEmail) throw new Error("Parent account email is required");
-		if (!accountPhone) throw new Error("Parent account phone is required");
+		if (!state) throw new Error("State is required");
+		if (!lga) throw new Error("LGA is required");
 		if (!classId) throw new Error("Class assignment is required");
 
 		const dob = new Date(dateOfBirth);
@@ -103,7 +104,7 @@ class AdminStudentService {
 				);
 			}
 		}
-		const admDate = new Date(admissionDate);
+		const admDate = admissionDate ? new Date(admissionDate) : new Date(); // Default to today
 		let gradDate = null;
 
 		if (
@@ -125,6 +126,10 @@ class AdminStudentService {
 			parentData && typeof parentData === "object" && !Array.isArray(parentData)
 				? parentData
 				: {};
+
+		// Set default values for optional fields
+		const finalNationality = nationality || "Nigeria";
+		const finalStudentType = studentType || "Day";
 
 		logger.info(`Registering student: ${firstName} ${lastName}`);
 
@@ -150,7 +155,7 @@ class AdminStudentService {
 			isNewParent = true;
 
 			// Check if new guardian structure is provided, otherwise fall back to old structure
-			let primaryGuardian, secondaryGuardian;
+			let primaryGuardian;
 
 			if (safeParentData.primaryGuardian) {
 				// New guardian structure
@@ -164,7 +169,6 @@ class AdminStudentService {
 					occupation: safeParentData.primaryGuardian.occupation || null,
 					address: safeParentData.primaryGuardian.address || null,
 				});
-				secondaryGuardian = safeParentData.secondaryGuardian ? JSON.stringify(safeParentData.secondaryGuardian) : null;
 			} else {
 				// Backward compatibility: convert old structure to new guardian structure
 				primaryGuardian = JSON.stringify({
@@ -177,22 +181,13 @@ class AdminStudentService {
 					occupation: safeParentData.fatherOccupation || null,
 					address: null,
 				});
-				secondaryGuardian = (safeParentData.motherFirstName || safeParentData.motherLastName) ? JSON.stringify({
-					relationship: "Mother",
-					firstName: safeParentData.motherFirstName || "",
-					lastName: safeParentData.motherLastName || "",
-					phone: safeParentData.motherPhone || "",
-					email: safeParentData.motherEmail || "",
-					occupation: safeParentData.motherOccupation || null,
-				}) : null;
 			}
 
 			// Use UserManagementService for atomic Firebase+DB parent creation
 			parent = await UserManagementService.createParent({
 				accountEmail,
-				accountPhone,
+				accountPhone: accountPhone || "0000000000", // Default phone if not provided
 				primaryGuardian,
-				secondaryGuardian,
 				address: safeParentData.address ?? null,
 				maritalStatus: safeParentData.maritalStatus ?? null,
 			});
@@ -224,7 +219,7 @@ class AdminStudentService {
 					middleName: middleName ?? null,
 					gender,
 					dateOfBirth: dob,
-					nationality: nationality ?? null,
+					nationality: finalNationality,
 					state: state ?? null,
 					lga: lga ?? null,
 					religion: religion ?? null,
@@ -233,7 +228,7 @@ class AdminStudentService {
 					sportHouse: sportHouse ?? null,
 					address: address ?? null,
 					intakeType: intakeType ?? "NEW",
-					studentType: studentType ?? null,
+					studentType: finalStudentType,
 					passportPhoto,
 					admissionDocs,
 					admissionDate: admDate,

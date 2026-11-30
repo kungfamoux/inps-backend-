@@ -10,6 +10,10 @@ const {
 	assignFromPool,
 	verifyResultsForPromotion,
 	runPromotion,
+	startNextTerm,
+	getPromotionPreview,
+	executePromotion,
+	recalculateClassEnrollments,
 } = require("../controller/AdminEnrollmentController");
 
 const { authenticate, requireAdmin, validate } = require("../../middleware");
@@ -18,6 +22,8 @@ const {
 	enrollmentListQuerySchema,
 	transferStudentSchema,
 	assignFromPoolSchema,
+	startNextTermSchema,
+	executePromotionSchema,
 } = require("../validators/adminEnrollment.validator");
 
 /**
@@ -522,6 +528,258 @@ router.post(
 	authenticate,
 	requireAdmin,
 	runPromotion,
+);
+
+//  Term Transition
+
+/**
+ * @swagger
+ * /api/admin/enrollment/start-next-term/{sessionId}:
+ *   post:
+ *     summary: Start the next academic term by cloning enrollments
+ *     description: |
+ *       Clones all ACTIVE enrollments from the current term to the target term.
+ *       Marks current term enrollments as COMPLETED to prevent double-counting.
+ *       Updates term statuses and SchoolConfig currentTermId.
+ *     tags: [Admin - Enrollment]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: sessionId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - targetTerm
+ *             properties:
+ *               targetTerm:
+ *                 type: string
+ *                 enum: [FIRST_TERM, SECOND_TERM, THIRD_TERM]
+ *     responses:
+ *       200:
+ *         description: Next term started successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               example:
+ *                 success: true
+ *                 message: "Next term started successfully"
+ *                 data:
+ *                   sessionId: "sess_01"
+ *                   fromTerm: "FIRST_TERM"
+ *                   toTerm: "SECOND_TERM"
+ *                   clonedCount: 120
+ *       400:
+ *         description: Invalid target term or already current term
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         $ref: '#/components/responses/UnauthorizedError'
+ *       403:
+ *         $ref: '#/components/responses/ForbiddenError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.post(
+	"/start-next-term/:sessionId",
+	authenticate,
+	requireAdmin,
+	validate(startNextTermSchema, "body"),
+	startNextTerm,
+);
+
+//  Unified Promotion
+
+/**
+ * @swagger
+ * /api/admin/enrollment/promotion-preview/{sessionId}:
+ *   get:
+ *     summary: Get promotion preview with default actions for all students
+ *     description: |
+ *       Returns all students with their current level and default promotion action.
+ *       Can filter by classId to manage promotions class-by-class.
+ *       Default actions: PROMOTE, GRADUATE (P6), NEEDS_DECISION (P5).
+ *     tags: [Admin - Enrollment]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: sessionId
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: classId
+ *         schema:
+ *           type: string
+ *         description: Optional class filter
+ *     responses:
+ *       200:
+ *         description: Promotion preview data
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               example:
+ *                 success: true
+ *                 data:
+ *                   - studentId: "stu_01"
+ *                     admissionNumber: "INPSE-2024-001"
+ *                     firstName: "Ada"
+ *                     lastName: "Obi"
+ *                     currentLevel: "PRIMARY_1"
+ *                     currentClass: "Primary 1 Blue"
+ *                     currentClassId: "cls_01"
+ *                     nextLevel: "PRIMARY_2"
+ *                     defaultAction: "PROMOTE"
+ *                     reason: ""
+ *       401:
+ *         $ref: '#/components/responses/UnauthorizedError'
+ *       403:
+ *         $ref: '#/components/responses/ForbiddenError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.get(
+	"/promotion-preview/:sessionId",
+	authenticate,
+	requireAdmin,
+	getPromotionPreview,
+);
+
+/**
+ * @swagger
+ * /api/admin/enrollment/execute-promotion/{sessionId}:
+ *   post:
+ *     summary: Execute promotion with custom actions for each student
+ *     description: |
+ *       Allows admin to override default actions: PROMOTE, REPEAT, GRADUATE, LEFT_SCHOOL.
+ *       REPEAT creates enrollment at same level for next session.
+ *       Applies section mapping logic (e.g., 1A → 2A).
+ *     tags: [Admin - Enrollment]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: sessionId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - actions
+ *             properties:
+ *               actions:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required:
+ *                     - studentId
+ *                     - action
+ *                   properties:
+ *                     studentId:
+ *                       type: string
+ *                     action:
+ *                       type: string
+ *                       enum: [PROMOTE, REPEAT, GRADUATE, LEFT_SCHOOL, NEEDS_DECISION]
+ *                     targetLevel:
+ *                       type: string
+ *                     reason:
+ *                       type: string
+ *     responses:
+ *       200:
+ *         description: Promotion executed successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               example:
+ *                 success: true
+ *                 message: "Promotion executed successfully"
+ *                 data:
+ *                   promoted: 100
+ *                   graduated: 10
+ *                   repeated: 5
+ *                   leftSchool: 2
+ *                   needsDecision: 3
+ *                   total: 120
+ *       400:
+ *         description: Invalid actions array
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         $ref: '#/components/responses/UnauthorizedError'
+ *       403:
+ *         $ref: '#/components/responses/ForbiddenError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.post(
+	"/execute-promotion/:sessionId",
+	authenticate,
+	requireAdmin,
+	validate(executePromotionSchema, "body"),
+	executePromotion,
+);
+
+/**
+ * @swagger
+ * /api/admin/enrollment/recalculate-enrollments/{sessionId}:
+ *   post:
+ *     summary: Recalculate class enrollment counts for current session
+ *     description: |
+ *       Recalculates currentEnrollment for all classes based on ACTIVE enrollments
+ *       in the current term of the specified session.
+ *       Use after promotion or term transitions to fix count drift.
+ *     tags: [Admin - Enrollment]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: sessionId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Class enrollments recalculated
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               example:
+ *                 success: true
+ *                 message: "Class enrollments recalculated successfully"
+ *                 data:
+ *                   sessionId: "sess_01"
+ *                   classesUpdated: 15
+ *       401:
+ *         $ref: '#/components/responses/UnauthorizedError'
+ *       403:
+ *         $ref: '#/components/responses/ForbiddenError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.post(
+	"/recalculate-enrollments/:sessionId",
+	authenticate,
+	requireAdmin,
+	recalculateClassEnrollments,
 );
 
 module.exports = router;
