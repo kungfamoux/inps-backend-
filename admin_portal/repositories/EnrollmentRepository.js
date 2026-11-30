@@ -19,6 +19,28 @@ function getNextLevel(currentLevel) {
   return LEVEL_SEQUENCE[currentLevel];
 }
 
+// Derive level from class name instead of relying on class.level field
+function deriveLevelFromClassName(className) {
+  if (!className) return null;
+
+  const name = className.toLowerCase();
+
+  // Match patterns
+  if (name.includes('daycare')) return 'DAYCARE';
+  if (name.includes('pre-nursery') || name.includes('prenursery')) return 'PRENURSERY';
+  if (name.includes('nursery 1') || name.includes('nursery1')) return 'NURSERY_1';
+  if (name.includes('nursery 2') || name.includes('nursery2')) return 'NURSERY_2';
+  if (name.includes('nursery 3') || name.includes('nursery3')) return 'NURSERY_3';
+  if (name.includes('primary 1') || name.includes('primary1')) return 'PRIMARY_1';
+  if (name.includes('primary 2') || name.includes('primary2')) return 'PRIMARY_2';
+  if (name.includes('primary 3') || name.includes('primary3')) return 'PRIMARY_3';
+  if (name.includes('primary 4') || name.includes('primary4')) return 'PRIMARY_4';
+  if (name.includes('primary 5') || name.includes('primary5')) return 'PRIMARY_5';
+  if (name.includes('primary 6') || name.includes('primary6')) return 'PRIMARY_6';
+
+  return null;
+}
+
 const enrollStudent = (data, db = prisma) => db.enrollment.create({ data });
 
 const enrollStudentWithCount = async (data, db = prisma) => {
@@ -388,7 +410,9 @@ const promoteStudentsToNextSession = async (sessionId, staffId) => {
 
 		for (const student of students) {
 			const currentEnrollment = student.enrollments[0];
-			const currentLevel = currentEnrollment?.class?.level;
+			const currentClassName = currentEnrollment?.class?.name;
+			// Derive level from class name instead of using class.level field
+			const currentLevel = deriveLevelFromClassName(currentClassName) || currentEnrollment?.class?.level;
 
 			if (!currentLevel) continue;
 
@@ -431,28 +455,41 @@ const promoteStudentsToNextSession = async (sessionId, staffId) => {
 				continue;
 			}
 
-			// FIX: Section mapping with two-query fallback
-			const currentClassName = currentEnrollment.class.name; // e.g., "Primary 1 Blue"
-			const sectionName = currentClassName.split(' ').pop(); // Extract "Blue"
+			// FIX: Section mapping with pattern matching (no level field dependency)
+			const className = currentEnrollment.class.name; // e.g., "Primary 1 Blue"
+			const sectionName = className.split(' ').pop(); // Extract "Blue"
 
-			// Try to find matching section in next level first
+			// Try to find matching section in next level first by name pattern
 			let nextClass = await tx.class.findFirst({
 				where: {
-					level: nextLevel,
 					status: "ACTIVE",
 					name: { contains: sectionName, mode: "insensitive" }
 				}
 			});
 
-			// FALLBACK: If no matching section, use least enrolled class at target level
+			// Filter to classes that match the next level pattern
+			if (nextClass && nextLevel) {
+				const nextClassLevel = deriveLevelFromClassName(nextClass.name);
+				if (nextClassLevel !== nextLevel) {
+					nextClass = null; // Doesn't match the target level
+				}
+			}
+
+			// FALLBACK: If no matching section, use least enrolled class
 			if (!nextClass) {
-				nextClass = await tx.class.findFirst({
-					where: {
-						level: nextLevel,
-						status: "ACTIVE"
-					},
-					orderBy: { currentEnrollment: 'asc' }
+				const allClasses = await tx.class.findMany({
+					where: { status: "ACTIVE" }
 				});
+
+				// Filter classes that match the next level pattern
+				const candidateClasses = allClasses.filter(cls => {
+					const clsLevel = deriveLevelFromClassName(cls.name);
+					return clsLevel === nextLevel;
+				});
+
+				// Sort by enrollment count
+				candidateClasses.sort((a, b) => a.currentEnrollment - b.currentEnrollment);
+				nextClass = candidateClasses[0] || null;
 			}
 
 			if (!nextClass) {
@@ -667,25 +704,24 @@ const getPromotionPreview = async (sessionId, classId = null) => {
 			deletedAt: null,
 			enrollments: classId ? {
 				some: {
-					classId,
-					academicYear: session.session
+					classId
 				}
 			} : undefined
 		},
 		include: {
 			enrollments: {
-				where: {
-					academicYear: session.session
-				},
 				include: { class: true },
-				orderBy: { createdAt: 'desc' } // FIX: Sort by latest enrollment
+				orderBy: { createdAt: 'desc' },
+				take: 1 // Get only the most recent enrollment
 			}
 		}
 	});
 
 	const preview = students.map(student => {
 		const currentEnrollment = student.enrollments[0];
-		const currentLevel = currentEnrollment?.class?.level;
+		const currentClassName = currentEnrollment?.class?.name;
+		// Derive level from class name instead of using class.level field
+		const currentLevel = deriveLevelFromClassName(currentClassName) || currentEnrollment?.class?.level;
 		const nextLevel = getNextLevel(currentLevel);
 
 		let defaultAction = "PROMOTE";
@@ -711,7 +747,7 @@ const getPromotionPreview = async (sessionId, classId = null) => {
 			firstName: student.firstName,
 			lastName: student.lastName,
 			currentLevel,
-			currentClass: currentEnrollment?.class?.name,
+			currentClass: currentClassName,
 			currentClassId: currentEnrollment?.classId,
 			nextLevel,
 			defaultAction,
@@ -771,11 +807,9 @@ const executePromotion = async (sessionId, staffId, actions) => {
 				where: { id: action.studentId },
 				include: {
 					enrollments: {
-						where: {
-							academicYear: session.session
-						},
 						include: { class: true },
-						orderBy: { createdAt: 'desc' }
+						orderBy: { createdAt: 'desc' },
+						take: 1
 					}
 				}
 			});
@@ -783,7 +817,9 @@ const executePromotion = async (sessionId, staffId, actions) => {
 			if (!student) continue;
 
 			const currentEnrollment = student.enrollments?.[0];
-			const currentLevel = currentEnrollment?.class?.level;
+			const currentClassName = currentEnrollment?.class?.name;
+			// Derive level from class name instead of using class.level field
+			const currentLevel = deriveLevelFromClassName(currentClassName) || currentEnrollment?.class?.level;
 
 			if (action.action === "GRADUATE") {
 				await tx.student.update({
@@ -816,26 +852,41 @@ const executePromotion = async (sessionId, staffId, actions) => {
 			} else if (action.action === "PROMOTE") {
 				const nextLevel = getNextLevel(currentLevel);
 
-				// FIX: Use section mapping logic from Phase 2
+				// FIX: Use section mapping logic - derive next class by pattern matching
 				const currentClassName = currentEnrollment?.class?.name;
 				const sectionName = currentClassName?.split(' ').pop();
 
+				// Try to find matching section in next level first by name pattern
 				let nextClass = await tx.class.findFirst({
 					where: {
-						level: nextLevel,
 						status: "ACTIVE",
 						name: { contains: sectionName, mode: "insensitive" }
 					}
 				});
 
+				// Filter to classes that match the next level pattern
+				if (nextClass && nextLevel) {
+					const nextClassLevel = deriveLevelFromClassName(nextClass.name);
+					if (nextClassLevel !== nextLevel) {
+						nextClass = null; // Doesn't match the target level
+					}
+				}
+
+				// FALLBACK: If no matching section, use least enrolled class
 				if (!nextClass) {
-					nextClass = await tx.class.findFirst({
-						where: {
-							level: nextLevel,
-							status: "ACTIVE"
-						},
-						orderBy: { currentEnrollment: 'asc' }
+					const allClasses = await tx.class.findMany({
+						where: { status: "ACTIVE" }
 					});
+
+					// Filter classes that match the next level pattern
+					const candidateClasses = allClasses.filter(cls => {
+						const clsLevel = deriveLevelFromClassName(cls.name);
+						return clsLevel === nextLevel;
+					});
+
+					// Sort by enrollment count
+					candidateClasses.sort((a, b) => a.currentEnrollment - b.currentEnrollment);
+					nextClass = candidateClasses[0] || null;
 				}
 
 				if (nextClass) {
