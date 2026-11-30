@@ -134,14 +134,24 @@ const findEnrollmentsBySession = async (studentId, academicYear, db = prisma) =>
 	});
 };
 
-const findEnrollmentsByClass = (
+const findEnrollmentsByClass = async (
 	classId,
 	academicYear,
 	term,
 	status = "ACTIVE",
 	db = prisma,
-) =>
-	db.enrollment.findMany({
+) => {
+	// Validate class exists first
+	const classExists = await db.class.findUnique({
+		where: { id: classId },
+		select: { id: true }
+	});
+
+	if (!classExists) {
+		return []; // Return empty array if class doesn't exist
+	}
+
+	return db.enrollment.findMany({
 		where: { classId, academicYear, term, status },
 		include: {
 			student: {
@@ -156,6 +166,7 @@ const findEnrollmentsByClass = (
 			class: true,
 		},
 	});
+};
 
 const findPendingEnrollments = (classId, db = prisma) =>
 	db.enrollment.findMany({

@@ -216,7 +216,6 @@ router.get(
 	"/class/:classId",
 	authenticate,
 	requireAdmin,
-	validate(enrollmentListQuerySchema, "query"),
 	getEnrollmentsByClass,
 );
 
