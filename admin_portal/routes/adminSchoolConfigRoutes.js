@@ -21,6 +21,7 @@ const {
 	addHoliday,
 	removeHoliday,
 	updateHoliday,
+	importPublicHolidays,
 	createConfig,
 	updateConfig,
 	getConfig,
@@ -974,6 +975,54 @@ router.delete(
 	authenticate,
 	requireAdmin,
 	removeHoliday,
+);
+
+/**
+ * @swagger
+ * /api/admin/config/calendars/import-public-holidays:
+ *   post:
+ *     summary: Import public holidays from Nager.Date API
+ *     tags: [Admin - School Config]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [year, calendarId]
+ *             properties:
+ *               year: { type: string, example: "2026" }
+ *               calendarId: { type: string }
+ *     responses:
+ *       200:
+ *         description: Public holidays imported
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               example:
+ *                 success: true
+ *                 message: "Public holidays imported"
+ *                 data: { imported: [...], total: 12 }
+ *       400:
+ *         description: Invalid year or calendarId
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         $ref: '#/components/responses/UnauthorizedError'
+ *       403:
+ *         $ref: '#/components/responses/ForbiddenError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.post(
+	"/calendars/import-public-holidays",
+	authenticate,
+	requireAdmin,
+	importPublicHolidays,
 );
 
 /**

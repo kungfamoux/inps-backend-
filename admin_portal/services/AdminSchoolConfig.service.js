@@ -314,6 +314,42 @@ class AdminSchoolConfigService {
 		return updated;
 	}
 
+	async importPublicHolidays(year, calendarId) {
+		logger.info(`Importing public holidays for year: ${year} to calendar: ${calendarId}`);
+
+		// Fetch public holidays from Nager.Date API
+		const response = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/NG`);
+		if (!response.ok) {
+			throw new Error("Failed to fetch public holidays from API");
+		}
+
+		const holidays = await response.json();
+
+		if (!holidays || holidays.length === 0) {
+			throw new Error("No public holidays found for this year");
+		}
+
+		// Import each holiday
+		const imported = [];
+		for (const holiday of holidays) {
+			try {
+				const added = await AcademicRepository.addHoliday({
+					calendarId,
+					name: holiday.name,
+					startDate: new Date(holiday.date),
+					endDate: new Date(holiday.date),
+					type: "PUBLIC",
+				});
+				imported.push(added);
+			} catch (error) {
+				logger.warn(`Failed to import holiday: ${holiday.name}`, { error: error.message });
+			}
+		}
+
+		logger.info(`Imported ${imported.length} public holidays`);
+		return { imported, total: holidays.length };
+	}
+
 	//  School Configuration
 
 	async createConfig(data) {

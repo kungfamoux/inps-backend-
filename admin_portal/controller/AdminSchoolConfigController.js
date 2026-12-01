@@ -278,6 +278,18 @@ const updateHoliday = async (req, res, next) => {
 	}
 };
 
+const importPublicHolidays = async (req, res, next) => {
+	try {
+		const { year, calendarId } = req.body;
+		const data = await AdminSchoolConfigService.importPublicHolidays(year, calendarId);
+		return res
+			.status(200)
+			.json({ success: true, message: "Public holidays imported", data });
+	} catch (error) {
+		return next(error);
+	}
+};
+
 //  School Configuration
 
 const createConfig = async (req, res, next) => {
@@ -357,6 +369,7 @@ module.exports = {
 	addHoliday,
 	removeHoliday,
 	updateHoliday,
+	importPublicHolidays,
 	createConfig,
 	getConfig,
 	getAllConfigs,
