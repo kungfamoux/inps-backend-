@@ -19,7 +19,7 @@ if (!process.env.FIREBASE_API_KEY) {
 
 const ROLE_CAPS = {
 	ADMIN: 10,
-	HEAD_TEACHER: 1,
+	HEAD_TEACHER: 5,
 };
 
 const deriveType = (role) => (role === "TEACHER" ? "TEACHING" : "NON_TEACHING");
@@ -62,7 +62,7 @@ class AdminStaffService {
 				const capMessage =
 					role === "ADMIN"
 						? "Maximum of 10 admin accounts allowed"
-						: "Only 1 head teacher account is allowed";
+						: "Maximum of 5 head teacher accounts allowed";
 				logger.warn(
 					`Role cap reached for ${role}: ${currentCount}/${ROLE_CAPS[role]}`,
 				);
@@ -235,7 +235,7 @@ class AdminStaffService {
 					const capMessage =
 						newRole === "ADMIN"
 							? "Maximum of 10 admin accounts allowed"
-							: "Only 1 head teacher account is allowed";
+							: "Maximum of 5 head teacher accounts allowed";
 					logger.warn(
 						`Role cap reached for ${newRole}: ${currentCount}/${ROLE_CAPS[newRole]}`,
 					);
